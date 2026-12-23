@@ -3,6 +3,7 @@ name = "image"
 version = "0.1.0"
 edition = "2021"
 description = "ImageLinux system manager, atomic updater, and extension controller"
+license = "MIT"
 
 [profile.release]
 opt-level = "z"
