@@ -22,7 +22,7 @@
 
 ## Architecture Highlights
 
-- **Sealed package manager**: During `image create`, `apk` is stripped from standard paths and sealed at `/usr/lib/buildSystem` (`0700`), leaving `/etc/image-manifest.md` as the single source of truth for installed packages.
+- **Sealed package manager**: During `image create`, `apk` is stripped from standard paths and sealed at `/usr/lib/buildSystem` (`0700`), leaving `/etc/image-manifest.md` as the single source of truth for installed packages to avoid users breaking the system.
 - **Dedicated Flasher Staging (`/mnt/flasher`)**: Updates are extracted and staged on disk rather than `tmpfs`, avoiding RAM exhaustion on low-memory machines while preserving `/home`, `/root`, `/boot`, `/image`, and `/etc` identity files.
 - **Exclusive `libc` switching**: `glibc.img` and `musl.img` are treated as mutually exclusive extensions, scheduling a clean runtime switch on reboot.
 
