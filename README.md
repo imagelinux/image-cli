@@ -10,7 +10,7 @@
 
 | Command | Description |
 | :--- | :--- |
-| `image create [version] [out_dir]` | Bootstraps a `usrmerge` Alpine rootfs, writes `/etc/image-manifest.md`, seals `apk` into `/usr/lib/buildSystem`, and packs `image-root.tar.zst`. |
+| `image create [version] [out_dir]` | Bootstraps a `usrmerge` Alpine rootfs declared from the Imagefile, writes `/etc/image-manifest.md`, seals `apk` into `/usr/lib/buildSystem`, and packs `image-root.tar.zst`. |
 | `image update [tarball_or_url]` | Downloads or copies a release into `/mnt/flasher`, diffs `/etc/image-manifest.md`, and atomically syncs `/` via `rsync`. |
 | `image apply <extension>` | Enables a SquashFS `.img` extension from `/image/extensions` (mounts live via `overlayfs`, or schedules reboot for `glibc`/`musl`). |
 | `image unapply <extension>` | Disables and unmounts an active `.img` extension. |
