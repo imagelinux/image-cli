@@ -1,0 +1,12 @@
+[package]
+name = "image"
+version = "0.1.0"
+edition = "2021"
+description = "ImageLinux system manager, atomic updater, and extension controller"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
