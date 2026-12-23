@@ -12,6 +12,7 @@ const ACTIVE_EXT_FILE: &str = "/image/active-extensions.conf";
 const RUN_EXT_DIR: &str = "/run/image/ext";
 const MANIFEST_PATH: &str = "/etc/image-manifest.md";
 const DEFAULT_REPO: &str = "imagelinux/image-root";
+const DEFAULT_EXT_MIRROR: &str = "https://sourceforge.net/projects/imagelinux/files/extensions/";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -23,6 +24,7 @@ fn main() {
     let result = match args[1].as_str() {
         "create" => cmd_create(&args[2..]),
         "update" => cmd_update(&args[2..]),
+        "fetch" => cmd_fetch(&args[2..]),
         "apply" => cmd_apply(&args[2..]),
         "unapply" => cmd_unapply(&args[2..]),
         "boot-mount" => cmd_boot_mount(),
@@ -47,6 +49,7 @@ fn print_help() {
 Usage:
   image create [imagefile] [ver] [out]  Build and seal image-root.tar.zst from an Imagefile
   image update [tarball_or_url]         Download/extract into /mnt/flasher, diff .md and update
+  image fetch <extension> [--apply]     Download an .img extension from SourceForge
   image apply <extension>               Enable an .img extension (switches libc on reboot)
   image unapply <extension>             Disable an .img extension
   image list                            List available and active extensions
@@ -294,7 +297,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     } else {
         let repo = env::var("IMAGE_ROOT_REPO").unwrap_or_else(|_| DEFAULT_REPO.into());
         println!("==> Checking latest GitHub release ({})...", repo);
-        let api_url = format!("https://github.com{}/releases/latest", repo);
+        let api_url = format!("https://github.com/{}/releases/latest", repo);
         let dl_cmd = format!(
     "curl -fsSL -H 'Accept: application/vnd.github+json' '{}' | grep -oE 'https://[^\"]+/image-root\\.tar\\.zst' | head -n1",
     api_url
@@ -431,9 +434,52 @@ fn clean_flasher(flasher: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-// ============================================================================
-// 3. IMAGE APPLY / UNAPPLY: Modular .img extensions + exclusive libc group
-// ============================================================================
+
+fn cmd_fetch(args: &[String]) -> Result<(), String> {
+    ensure_root()?;
+    let target = args.first().ok_or_else(|| {
+        "specify an extension name or URL: image fetch <name> [--apply]".to_string()
+    })?;
+    let auto_apply = args.iter().skip(1).any(|a| a == "--apply");
+
+    let (name, url) = if target.starts_with("http://") || target.starts_with("https://") {
+        let fname = target
+            .trim_end_matches("/download")
+            .rsplit('/')
+            .next()
+            .unwrap_or("extension.img");
+        let stem = fname.trim_end_matches(".img").to_string();
+        (stem, target.clone())
+    } else {
+        let stem = target.trim_end_matches(".img").to_string();
+        let mirror = env::var("IMAGE_EXT_MIRROR")
+            .unwrap_or_else(|_| DEFAULT_EXT_MIRROR.trim_end_matches('/').to_string());
+        let dl_url = format!("{}/{}.img/download", mirror, stem);
+        (stem, dl_url)
+    };
+
+    fs::create_dir_all(EXTENSIONS_DIR).map_err(|e| e.to_string())?;
+    let dest = Path::new(EXTENSIONS_DIR).join(format!("{}.img", name));
+    let tmp_dest = Path::new(EXTENSIONS_DIR).join(format!(".{}.img.part", name));
+
+    println!("==> Fetching extension '{}' from {}...", name, url);
+    if let Err(e) = run_cmd("curl", &["-fL", &url, "-o", tmp_dest.to_str().unwrap()]) {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(format!("failed to fetch extension '{}': {}", name, e));
+    }
+    fs::rename(&tmp_dest, &dest).map_err(|e| e.to_string())?;
+    println!(
+        "[1;32m[OK][0m Extension '{}' saved to {}",
+        name,
+        dest.display()
+    );
+
+    if auto_apply {
+        cmd_apply(&[name])?;
+    }
+    Ok(())
+}
+
 fn cmd_apply(args: &[String]) -> Result<(), String> {
     ensure_root()?;
     let name = args
