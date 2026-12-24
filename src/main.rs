@@ -388,6 +388,7 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
     let rsync_args = [
         "-aHAX",
         "--delay-updates",
+        "--delete",
         "--exclude=/boot",
         "--exclude=/home",
         "--exclude=/root",
@@ -484,7 +485,7 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
     ensure_root()?;
     let name = args
         .first()
-        .ok_or_else(|| "specify an extension name: image apply ".to_string())?
+        .ok_or_else(|| "specify an extension name: image apply <extension>".to_string())?
         .trim_end_matches(".img");
     let img_path = Path::new(EXTENSIONS_DIR).join(format!("{}.img", name));
     if !img_path.exists() {
@@ -507,7 +508,8 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
     }
     active.insert(name.to_string());
     save_active_extensions(&active)?;
-    mount_extension_live(name, &img_path)?;
+    mount_squashfs(name, &img_path)?;
+    rebuild_overlays(&active)?;
     println!(
         "\x1b[1;32m[OK]\x1b[0m Extension '{}' applied and persisted.",
         name
@@ -518,7 +520,7 @@ fn cmd_unapply(args: &[String]) -> Result<(), String> {
     ensure_root()?;
     let name = args
         .first()
-        .ok_or_else(|| "specify an extension name: image unapply ".to_string())?
+        .ok_or_else(|| "specify an extension name: image unapply <extension>".to_string())?
         .trim_end_matches(".img");
     let mut active = load_active_extensions();
     active.remove(name);
@@ -531,6 +533,7 @@ fn cmd_unapply(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let mnt = Path::new(RUN_EXT_DIR).join(name);
+    rebuild_overlays(&active)?;
     if is_mountpoint(mnt.to_str().unwrap()) {
         let _ = run_cmd("umount", &["-l", mnt.to_str().unwrap()]);
     }
@@ -541,15 +544,16 @@ fn cmd_unapply(args: &[String]) -> Result<(), String> {
 fn cmd_boot_mount() -> Result<(), String> {
     ensure_root()?;
     let active = load_active_extensions();
-    for ext in active {
+    for ext in &active {
         let img = Path::new(EXTENSIONS_DIR).join(format!("{}.img", ext));
         if img.exists() {
-            mount_extension_live(&ext, &img)?;
+            mount_squashfs(ext, &img)?;
         }
     }
+    rebuild_overlays(&active)?;
     Ok(())
 }
-fn mount_extension_live(name: &str, img_path: &Path) -> Result<(), String> {
+fn mount_squashfs(name: &str, img_path: &Path) -> Result<(), String> {
     let mnt = Path::new(RUN_EXT_DIR).join(name);
     fs::create_dir_all(&mnt).map_err(|e| e.to_string())?;
     if !is_mountpoint(mnt.to_str().unwrap()) {
@@ -565,26 +569,54 @@ fn mount_extension_live(name: &str, img_path: &Path) -> Result<(), String> {
             ],
         )?;
     }
-    for sub in ["usr", "opt"] {
-        let lower = mnt.join(sub);
-        let target = Path::new("/").join(sub);
-        if lower.is_dir() && target.is_dir() {
-            let opts = format!("lowerdir={}:{}", lower.display(), target.display());
-            let _ = run_cmd(
-                "mount",
-                &[
-                    "-t",
-                    "overlay",
-                    "overlay",
-                    "-o",
-                    &opts,
-                    target.to_str().unwrap(),
-                ],
-            );
+    Ok(())
+}
+fn rebuild_overlays(active: &BTreeSet<String>) -> Result<(), String> {
+    for sub in ["usr", "opt", "etc"] {
+        let target = format!("/{}", sub);
+        if is_overlay_mount(&target) {
+            let _ = run_cmd("umount", &["-l", &target]);
         }
+    }
+    for sub in ["usr", "opt", "etc"] {
+        let target = Path::new("/").join(sub);
+        if !target.is_dir() {
+            continue;
+        }
+        let mut lowers: Vec<String> = active
+            .iter()
+            .map(|ext| Path::new(RUN_EXT_DIR).join(ext).join(sub))
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if lowers.is_empty() {
+            continue;
+        }
+        lowers.push(target.to_string_lossy().into_owned());
+        let opts = format!("lowerdir={}", lowers.join(":"));
+        let _ = run_cmd(
+            "mount",
+            &[
+                "-t",
+                "overlay",
+                "overlay",
+                "-o",
+                &opts,
+                target.to_str().unwrap(),
+            ],
+        );
     }
     let _ = Command::new("ldconfig").status();
     Ok(())
+}
+fn is_overlay_mount(target: &str) -> bool {
+    fs::read_to_string("/proc/mounts")
+        .unwrap_or_default()
+        .lines()
+        .any(|line| {
+            let mut cols = line.split_whitespace();
+            cols.next() == Some("overlay") && cols.next() == Some(target)
+        })
 }
 // ============================================================================
 // 4. STATUS & LIST
@@ -623,10 +655,12 @@ fn cmd_status() -> Result<(), String> {
         })
         .unwrap_or_else(|| "ImageLinux (no manifest found)".into());
     let active = load_active_extensions();
-    let libc = if active.contains("glibc") {
-        "glibc"
+    let libc = if Path::new("/usr/lib/ld-linux-x86-64.so.2").exists() {
+        "glibc (active)"
+    } else if active.contains("glibc") {
+        "glibc (pending reboot)"
     } else if active.contains("musl") {
-        "musl"
+        "musl (dev/compat)"
     } else {
         "base (built-in musl)"
     };
