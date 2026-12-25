@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -28,6 +28,7 @@ fn main() {
         "apply" => cmd_apply(&args[2..]),
         "unapply" => cmd_unapply(&args[2..]),
         "boot-mount" => cmd_boot_mount(),
+        "save" => cmd_save(&args[2..]),
         "list" => cmd_list(),
         "status" => cmd_status(),
         "-h" | "--help" | "help" => {
@@ -48,6 +49,7 @@ fn print_help() {
         "\x1b[1;36mImageLinux System Manager (image v0.1.0)\x1b[0m
 Usage:
   image create [imagefile] [ver] [out]  Build and seal image-root.tar.zst from an Imagefile
+  image save [dev] [size]               Save RAM workspace to an ext4 partition image (default: 4G)
   image update [tarball_or_url]         Download/extract into /mnt/flasher, diff .md and update
   image fetch <extension> [--apply]     Download an .img extension from SourceForge
   image apply <extension>               Enable an .img extension (switches libc on reboot)
@@ -299,9 +301,9 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
         println!("==> Checking latest GitHub release ({})...", repo);
         let api_url = format!("https://github.com/{}/releases/latest", repo);
         let dl_cmd = format!(
-    "curl -fsSL -H 'Accept: application/vnd.github+json' '{}' | grep -oE 'https://[^\"]+/image-root\\.tar\\.zst' | head -n1",
-    api_url
-);
+            "curl -fsSL -H 'Accept: application/vnd.github+json' '{}' | grep -oE 'https://[^\"]+/image-root\\.tar\\.zst' | head -n1",
+            api_url
+        );
         let out = Command::new("sh")
             .args(["-c", &dl_cmd])
             .output()
@@ -358,7 +360,9 @@ fn cmd_update(args: &[String]) -> Result<(), String> {
         }
     }
     if updated.is_empty() && added.is_empty() && removed.is_empty() {
-        println!("\x1b[1;32m[OK]\x1b[0m System is already up to date according to /etc/image-manifest.md.");
+        println!(
+            "\x1b[1;32m[OK]\x1b[0m System is already up to date according to /etc/image-manifest.md."
+        );
         clean_flasher(flasher)?;
         return Ok(());
     }
@@ -751,4 +755,102 @@ fn default_date_version() -> String {
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "2026.12.23".into())
+}
+
+fn cmd_save(args: &[String]) -> Result<(), String> {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("error: 'image save' must be run as root (use doas)".into());
+    }
+
+    if args.is_empty() {
+        let _ = Command::new("sync").status();
+        println!("[OK] Active session synced to disk.");
+        return Ok(());
+    }
+
+    let part = &args[0];
+    let size = args.get(1).map(|s| s.as_str()).unwrap_or("4G");
+
+    if !Path::new(part).exists() {
+        return Err(format!("error: block device '{}' does not exist", part));
+    }
+
+    let target_mnt = "/mnt/imagelinux-persist-target";
+    let img_mnt = "/mnt/imagelinux-persist-img";
+    let _ = fs::create_dir_all(target_mnt);
+    let _ = fs::create_dir_all(img_mnt);
+
+    let st = Command::new("mount")
+        .args([part, target_mnt])
+        .status()
+        .map_err(|e| format!("failed to run mount: {}", e))?;
+    if !st.success() {
+        return Err(format!("failed to mount {} on {}", part, target_mnt));
+    }
+
+    let img_path = format!("{}/imagelinux-save.img", target_mnt);
+    if !Path::new(&img_path).exists() {
+        println!(
+            "==> Creating persistent save image {} ({})...",
+            img_path, size
+        );
+        let st_trunc = Command::new("truncate")
+            .args(["-s", size, &img_path])
+            .status()
+            .map_err(|e| format!("failed to run truncate: {}", e))?;
+        if !st_trunc.success() {
+            let _ = Command::new("umount").arg(target_mnt).status();
+            return Err("failed to allocate imagelinux-save.img".into());
+        }
+
+        let st_mkfs = Command::new("mkfs.ext4")
+            .args(["-F", "-L", "IMAGELINUX_SAVE", &img_path])
+            .status()
+            .map_err(|e| format!("failed to run mkfs.ext4: {}", e))?;
+        if !st_mkfs.success() {
+            let _ = Command::new("umount").arg(target_mnt).status();
+            return Err("failed to format imagelinux-save.img as ext4".into());
+        }
+    }
+
+    let st_loop = Command::new("mount")
+        .args(["-o", "loop", &img_path, img_mnt])
+        .status()
+        .map_err(|e| format!("failed to mount loop image: {}", e))?;
+    if !st_loop.success() {
+        let _ = Command::new("umount").arg(target_mnt).status();
+        return Err("failed to loop-mount imagelinux-save.img".into());
+    }
+
+    let upper_dst = format!("{}/upper", img_mnt);
+    let work_dst = format!("{}/work", img_mnt);
+    let _ = fs::create_dir_all(&upper_dst);
+    let _ = fs::create_dir_all(&work_dst);
+
+    println!("==> Syncing current RAM workspace into {}...", img_path);
+    if Path::new("/run/imagelinux/rw/upper").exists() {
+        let _ = Command::new("cp")
+            .args(["-a", "/run/imagelinux/rw/upper/.", &upper_dst])
+            .status();
+    } else if Path::new("/home/live").exists() {
+        let home_dst = format!("{}/home/live", upper_dst);
+        let _ = fs::create_dir_all(&home_dst);
+        let _ = Command::new("cp")
+            .args(["-a", "/home/live/.", &home_dst])
+            .status();
+    }
+
+    let _ = Command::new("sync").status();
+    let _ = Command::new("umount").arg(img_mnt).status();
+    let _ = Command::new("umount").arg(target_mnt).status();
+
+    println!(
+        "[OK] Workspace saved to {}. It will auto-mount as /sysroot on next boot.",
+        img_path
+    );
+    Ok(())
 }
