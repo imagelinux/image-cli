@@ -11,7 +11,7 @@
 | Command | Description |
 | :--- | :--- |
 | `image create [imagefile] [ver] [out]` | Bootstraps a `usrmerge` Alpine rootfs declared from the Imagefile, writes `/etc/image-manifest.md`, seals `apk` into `/usr/lib/buildSystem`, and packs `image-root.tar.zst`. |
-| `image save [partition] [size]` | Creates an .img on a ext4 partition it its root and includes everything stored there (if .img exists, it mounts it as /sysroot). |
+| `image save [partition] [size]` | Creates an .img on a ext4 partition in its root and includes everything stored there (if .img exists, it mounts it as /sysroot). |
 | `image update [tarball_or_url]` | Downloads or copies a release into `/mnt/flasher`, diffs `/etc/image-manifest.md`, and atomically syncs `/` via `rsync`. |
 | `image fetch <extension> [--apply]` | Downloads a extension from [SourceForge](https://sourceforge.net/projects/imagelinux/files/extensions/) and places it on `/image/extensions` (`--apply` applies it instantly)
 | `image apply <extension>` | Enables a SquashFS `.img` extension from `/image/extensions` (mounts live via `overlayfs`, or schedules reboot for `glibc`/`musl`). |
